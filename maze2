@@ -1,0 +1,358 @@
+import turtle
+import random
+import time
+
+# --- Configuration Constants ---
+MAZE_WIDTH = 21   # Must be odd
+MAZE_HEIGHT = 11  # Must be odd
+CELL_SIZE = 24    # Pixel size of one cell for drawing
+WALL = '#'
+PATH = ' '
+PLAYER = 'P'
+END = 'E'
+DOOR = 'D'
+ENEMY = 'M' # Monster
+
+# --- Game Entities (Turtle wrappers for cleaner code) ---
+
+class GameSprite(turtle.Turtle):
+    """Base class for the player, enemy, and markers."""
+    def __init__(self, shape, color, cell_x, cell_y):
+        turtle.Turtle.__init__(self)
+        self.shape(shape)
+        self.color(color)
+        self.penup()
+        self.speed(0) # Fastest drawing speed
+        self.goto_cell(cell_x, cell_y)
+
+    def goto_cell(self, cell_x, cell_y):
+        """Maps grid coordinates to screen coordinates and moves the turtle."""
+        # Calculate screen coordinates to center the turtle in the cell
+        screen_x = (cell_x * CELL_SIZE) - (MAZE_WIDTH * CELL_SIZE / 2) + (CELL_SIZE / 2)
+        screen_y = (MAZE_HEIGHT * CELL_SIZE / 2) - (cell_y * CELL_SIZE) - (CELL_SIZE / 2)
+        self.goto(screen_x, screen_y)
+        self.cell_x = cell_x
+        self.cell_y = cell_y
+
+class WallPen(turtle.Turtle):
+    """Turtle dedicated to drawing the maze walls."""
+    def __init__(self):
+        turtle.Turtle.__init__(self)
+        self.shape("square")
+        # Black walls
+        self.color("black") 
+        self.penup()
+        self.speed(0)
+
+    def draw_wall(self, cell_x, cell_y):
+        """Draws a wall segment at the specified grid cell."""
+        self.goto_cell(cell_x, cell_y)
+        self.stamp() # Stamp a square shape to represent the wall
+
+    def goto_cell(self, cell_x, cell_y):
+        """Maps grid coordinates to screen coordinates."""
+        screen_x = (cell_x * CELL_SIZE) - (MAZE_WIDTH * CELL_SIZE / 2)
+        screen_y = (MAZE_HEIGHT * CELL_SIZE / 2) - (cell_y * CELL_SIZE)
+        self.goto(screen_x + CELL_SIZE / 2, screen_y - CELL_SIZE / 2)
+        self.shapesize(CELL_SIZE / 20) # Set size dynamically (20 is the default square size)
+
+class TextPen(turtle.Turtle):
+    """Turtle dedicated to drawing score, timer, and messages (HUD)."""
+    def __init__(self, color, x_offset, y_offset):
+        turtle.Turtle.__init__(self)
+        self.color(color)
+        self.penup()
+        self.hideturtle()
+        self.speed(0)
+        self.goto(x_offset, y_offset)
+
+    def write_text(self, text):
+        self.clear()
+        self.write(text, align="center", font=("Courier", 16, "bold"))
+
+
+# --- Main Game Class ---
+
+class MazeGame:
+    """Manages the maze generation, game state, and core game logic."""
+
+    def __init__(self, width, height):
+        self.width = width if width % 2 != 0 else width + 1
+        self.height = height if height % 2 != 0 else height + 1
+
+        self.maze = []
+        self.start_pos = (1, 1)
+        self.end_pos = (self.width - 2, self.height - 2)
+        
+        # Game state variables
+        self.is_running = True
+        self.score = 1000  # Player starts with 1000 points
+        self.time_limit = 60 # 60 seconds
+        self.start_time = time.time()
+        self.move_cost = 1 # Score loss per wall touch
+
+        # Setup Turtle Screen
+        self.screen = self._setup_screen()
+        
+        # Setup Turtles/Sprites
+        self.wall_pen = WallPen()
+        self.player = GameSprite("triangle", "blue", *self.start_pos) # Blue Player
+        self.player.setheading(90) # Point up
+        self.enemy = GameSprite("circle", "red", self.width - 2, 1) # Red Enemy
+        
+        # Setup HUD
+        # HUD text is black for contrast against the yellow background
+        self.score_pen = TextPen("black", -(MAZE_WIDTH * CELL_SIZE) // 2 - 100, 0)
+        self.timer_pen = TextPen("black", (MAZE_WIDTH * CELL_SIZE) // 2 + 100, 0)
+        self.message_pen = TextPen("black", 0, MAZE_HEIGHT * CELL_SIZE // 2 + 10)
+        self.message_pen.write_text("Maze Runner: Get to the green square (E)!")
+
+        # Initialize Game
+        self._generate_maze()
+        self._place_markers()
+        self._draw_maze()
+        
+        # Bind controls
+        self.screen.listen()
+        self.screen.onkey(lambda: self.move_player(0, -1), "Up")
+        self.screen.onkey(lambda: self.move_player(0, 1), "Down")
+        self.screen.onkey(lambda: self.move_player(-1, 0), "Left")
+        self.screen.onkey(lambda: self.move_player(1, 0), "Right")
+        self.screen.onkey(self.quit_game, "q")
+        
+        # Start game timers and loops
+        self.update_game()
+        self.screen.ontimer(self.move_enemy, 400) # Enemy moves every 400ms
+
+    def _setup_screen(self):
+        """Initializes the turtle screen."""
+        screen = turtle.Screen()
+        screen.setup(width=(MAZE_WIDTH + 10) * CELL_SIZE, height=(MAZE_HEIGHT + 2) * CELL_SIZE)
+        screen.bgcolor("yellow") # Yellow Background
+        screen.title("Turtle Maze Runner")
+        screen.tracer(0) # Turn off screen updates for manual control
+        return screen
+
+    def _initialize_grid(self):
+        """Creates an initial grid filled with walls."""
+        self.maze = [[WALL for _ in range(self.width)] for _ in range(self.height)]
+
+    def _generate_maze(self):
+        """Generates the maze using the Recursive Backtracker algorithm."""
+        self._initialize_grid()
+        
+        start_x, start_y = self.start_pos
+        self.maze[start_y][start_x] = PATH
+
+        stack = [(start_x, start_y)]
+
+        while stack:
+            cx, cy = stack[-1]
+            
+            directions = [(0, -2), (0, 2), (-2, 0), (2, 0)]
+            random.shuffle(directions)
+
+            neighbors = []
+            for dx, dy in directions:
+                nx, ny = cx + dx, cy + dy
+                if (0 < nx < self.width - 1 and 0 < ny < self.height - 1 and
+                        self.maze[ny][nx] == WALL):
+                    neighbors.append(((nx, ny), (cx + dx // 2, cy + dy // 2)))
+
+            if neighbors:
+                (nx, ny), (wx, wy) = neighbors[0]
+                
+                # Carve the path and the wall segment
+                self.maze[wy][wx] = PATH
+                self.maze[ny][nx] = PATH
+                stack.append((nx, ny))
+            else:
+                stack.pop()
+        
+        # Place 3 Doors randomly on wall segments
+        wall_cells = []
+        for y in range(1, self.height - 1):
+            for x in range(1, self.width - 1):
+                if self.maze[y][x] == WALL:
+                    # Check if it's a potential door (a wall next to a path)
+                    is_next_to_path = (self.maze[y+1][x] == PATH or self.maze[y-1][x] == PATH or
+                                      self.maze[y][x+1] == PATH or self.maze[y][x-1] == PATH)
+                    if is_next_to_path:
+                        wall_cells.append((x, y))
+
+        random.shuffle(wall_cells)
+        for i in range(min(3, len(wall_cells))):
+            dx, dy = wall_cells[i]
+            self.maze[dy][dx] = DOOR
+
+
+    def _place_markers(self):
+        """Places the Start and End markers."""
+        end_x, end_y = self.end_pos
+        if self.maze[end_y][end_x] != WALL:
+            self.maze[end_y][end_x] = END
+            # Draw the end marker as a different color square
+            end_marker = GameSprite("square", "green", end_x, end_y)
+            end_marker.shapesize(CELL_SIZE / 25) # Slightly smaller than walls
+
+
+    def _draw_maze(self):
+        """Draws the entire maze on the screen."""
+        for y in range(self.height):
+            for x in range(self.width):
+                cell = self.maze[y][x]
+                if cell == WALL:
+                    self.wall_pen.draw_wall(x, y)
+                elif cell == DOOR:
+                    self.wall_pen.color("red") # Red Doors
+                    self.wall_pen.draw_wall(x, y)
+                    self.wall_pen.color("black") # Reset color to black for regular walls
+
+
+    def move_player(self, dx, dy):
+        """Handles player movement. Player is STRICTLY constrained by walls."""
+        if not self.is_running:
+            return
+
+        # Set player direction for better visual
+        if dx == 1: self.player.setheading(0)
+        elif dx == -1: self.player.setheading(180)
+        elif dy == -1: self.player.setheading(90)
+        elif dy == 1: self.player.setheading(270)
+        
+        new_x, new_y = self.player.cell_x + dx, self.player.cell_y + dy
+        
+        # 1. Check boundaries 
+        if not (0 <= new_x < self.width and 0 <= new_y < self.height):
+            return
+
+        target_cell = self.maze[new_y][new_x]
+
+        if target_cell == WALL:
+            # Player cannot move through an inner wall. Lose score.
+            self.score -= self.move_cost
+            self.message_pen.write_text(f"Ouch! Hit a wall. Score -{self.move_cost}")
+            return # Stops movement completely.
+        
+        elif target_cell == DOOR:
+            # Handle doors
+            if self.score >= 50:
+                self.score -= 50
+                self.message_pen.write_text(f"Door unlocked! Score -50.")
+                self.maze[new_y][new_x] = PATH # Permanently open the door
+                # Remove the visual door stamp
+                self.wall_pen.goto_cell(new_x, new_y)
+                self.wall_pen.clearstamp(self.wall_pen.stamp())
+            else:
+                self.message_pen.write_text("Not enough score (50 points needed) to unlock the door!")
+                return # Stops movement completely if not enough score
+
+        # If execution reaches here, the move is VALID (Path, Start, or End)
+        self.player.goto_cell(new_x, new_y)
+        self.message_pen.clear() # Clear temporary message
+
+        # Check for win condition
+        if (new_x, new_y) == self.end_pos:
+            self.game_over(win=True)
+            return
+
+        # Check for immediate enemy collision
+        self.check_collision()
+
+    def move_enemy(self):
+        """Moves the enemy towards the player, respecting walls."""
+        if not self.is_running:
+            return
+
+        ex, ey = self.enemy.cell_x, self.enemy.cell_y
+        px, py = self.player.cell_x, self.player.cell_y
+
+        possible_moves = []
+        best_dist = float('inf')
+
+        # Try all 4 directions (dx, dy)
+        directions = [(0, -1), (0, 1), (-1, 0), (1, 0)]
+
+        for dx, dy in directions:
+            nx, ny = ex + dx, ey + dy
+            
+            # Check boundaries AND ensure the target cell is not a WALL
+            if (0 <= nx < self.width and 0 <= ny < self.height and
+                self.maze[ny][nx] != WALL):
+                
+                # Calculate Manhattan distance to player (greedy chase)
+                new_dist = abs(px - nx) + abs(py - ny)
+                
+                if new_dist < best_dist:
+                    best_dist = new_dist
+                    possible_moves = [(nx, ny)]
+                elif new_dist == best_dist:
+                    possible_moves.append((nx, ny))
+        
+        if possible_moves:
+            # Move to one of the cells that minimizes distance
+            next_x, next_y = random.choice(possible_moves)
+            self.enemy.goto_cell(next_x, next_y)
+            self.check_collision()
+
+        # Reschedule enemy move
+        self.screen.ontimer(self.move_enemy, 400)
+
+
+    def check_collision(self):
+        """Checks for player-enemy collision."""
+        if (self.player.cell_x == self.enemy.cell_x and 
+            self.player.cell_y == self.enemy.cell_y):
+            self.game_over(win=False, reason="Caught by the monster!")
+
+    def update_game(self):
+        """Updates the HUD (score and timer) every 100ms."""
+        if not self.is_running:
+            return
+
+        elapsed_time = time.time() - self.start_time
+        time_left = max(0, self.time_limit - int(elapsed_time))
+
+        # Check for game over conditions
+        if time_left == 0:
+            self.game_over(win=False, reason="Time's up!")
+            return
+        
+        if self.score <= 0:
+            self.game_over(win=False, reason="You ran out of score!")
+            return
+
+        # Update HUD
+        self.score_pen.write_text(f"SCORE:\n{self.score}")
+        self.timer_pen.write_text(f"TIME LEFT:\n{time_left}s")
+
+        self.screen.update() # Manual screen update
+        self.screen.ontimer(self.update_game, 100) # Reschedule for 100ms
+
+    def game_over(self, win, reason=""):
+        """Stops the game and displays final message."""
+        self.is_running = False
+        self.screen.tracer(1) # Re-enable tracer for final update
+
+        final_message = ""
+        if win:
+            final_message = f" YOU WIN! Final Score: {self.score} "
+            self.message_pen.color("green") 
+        else:
+            final_message = f" GAME OVER! {reason} Final Score: {self.score} "
+            self.message_pen.color("dark red") 
+            
+        self.message_pen.write_text(final_message)
+        self.screen.update()
+
+    def quit_game(self):
+        """Allows the user to quit the game manually."""
+        if self.is_running:
+            self.game_over(False, reason="Quit manually.")
+        self.screen.bye()
+
+
+if __name__ == "__main__":
+    # Initialize and run the game
+    game = MazeGame(MAZE_WIDTH, MAZE_HEIGHT)
+    turtle.done() # Keep the window open until manually closed
